@@ -1,0 +1,42 @@
+<?php
+if(!defined('ABSPATH'))exit;
+function nd_external_seo(){return defined('WPSEO_VERSION')||defined('RANK_MATH_VERSION')||defined('AIOSEO_VERSION');}
+function nd_page_seo(){if(nd_private_request()||is_404()||is_feed()||is_preview()||post_password_required())return null;$id=(int)get_option('nardoon_front_page');$s=nd_seo_values();$s['image']=$s['image']?:ND_WORKSHOP_URL.'assets/images/nardoon-grandma.webp';if($id&&is_page($id)&&get_post_status($id)==='publish')return array_merge($s,['url'=>get_permalink($id),'type'=>'website']);if(nd_has_shop()&&is_singular('product')&&get_post_meta(get_queried_object_id(),'_nd_shop_doll',true)==='yes'){$p=wc_get_product(get_queried_object_id());if(!$p||$p->get_status()!=='publish')return null;$desc=wp_trim_words(wp_strip_all_tags($p->get_description()),36,'…');return array_merge($s,['title'=>$p->get_meta('_nd_seo_title')?:$p->get_name().' | ناردون','description'=>$p->get_meta('_nd_seo_description')?:$desc,'share_title'=>'','share_description'=>'','image'=>wp_get_attachment_image_url($p->get_image_id(),'full')?:$s['image'],'image_alt'=>$p->get_meta('_nd_image_alt')?:$p->get_name(),'indexable'=>true,'url'=>get_permalink($p->get_id()),'type'=>'product']);}return null;}
+add_filter('pre_get_document_title',function($title){if(nd_external_seo())return $title;$v=nd_page_seo();return $v?$v['title']:$title;},25);
+function nd_seo_graph($s){
+    $root=trailingslashit(home_url('/'));$org=$root.'#organization';$site=$root.'#website';$url=$s['url'];
+    $nodes=[['@type'=>'Organization','@id'=>$org,'name'=>'کارگاه ناردون','url'=>$root,'logo'=>['@type'=>'ImageObject','url'=>ND_WORKSHOP_URL.'assets/images/pomegranate.svg']],['@type'=>'WebSite','@id'=>$site,'name'=>'ناردون','url'=>$root,'inLanguage'=>'fa-IR','publisher'=>['@id'=>$org]]];
+    $page=['@type'=>'WebPage','@id'=>$url.'#webpage','url'=>$url,'name'=>$s['title'],'description'=>$s['description'],'inLanguage'=>'fa-IR','isPartOf'=>['@id'=>$site],'primaryImageOfPage'=>['@type'=>'ImageObject','url'=>$s['image'],'caption'=>$s['image_alt']]];
+    if($s['type']==='product')$page['mainEntity']=['@id'=>$url.'#product'];
+    elseif(nd_has_shop()){
+        $items=[];$ids=get_posts(['post_type'=>'product','post_status'=>'publish','has_password'=>false,'fields'=>'ids','numberposts'=>12,'orderby'=>'ID','order'=>'ASC','meta_key'=>'_nd_shop_doll','meta_value'=>'yes']);
+        foreach($ids as $id){$p=wc_get_product($id);if(!$p||!in_array($p->get_catalog_visibility(),['visible','catalog'],true))continue;$items[]=['@type'=>'ListItem','position'=>count($items)+1,'name'=>$p->get_name(),'url'=>get_permalink($id)];}
+        if($items){$list=$url.'#workshop-album';$page['mainEntity']=['@id'=>$list];$nodes[]=['@type'=>'ItemList','@id'=>$list,'name'=>'از آلبوم عروسک‌های ناردون','itemListElement'=>$items];}
+    }$nodes[]=$page;return ['@context'=>'https://schema.org','@graph'=>$nodes];
+}
+add_action('wp_head',function(){if(nd_external_seo())return;$s=nd_page_seo();if(!$s)return;$title=$s['share_title']?:$s['title'];$desc=$s['share_description']?:$s['description'];echo '<meta name="description" content="'.esc_attr($s['description']).'">';foreach(['og:type'=>$s['type'],'og:locale'=>'fa_IR','og:site_name'=>'ناردون','og:title'=>$title,'og:description'=>$desc,'og:url'=>$s['url'],'og:image'=>$s['image'],'og:image:alt'=>$s['image_alt']]as$k=>$v)if($v!=='')echo '<meta property="'.esc_attr($k).'" content="'.esc_attr($v).'">';foreach(['twitter:card'=>'summary_large_image','twitter:title'=>$title,'twitter:description'=>$desc,'twitter:image'=>$s['image'],'twitter:image:alt'=>$s['image_alt']]as$k=>$v)if($v!=='')echo '<meta name="'.esc_attr($k).'" content="'.esc_attr($v).'">';echo '<script type="application/ld+json">'.wp_json_encode(nd_seo_graph($s),JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_UNESCAPED_UNICODE).'</script>';},4);
+// Enrich WooCommerce's own Product, rather than emitting a second product or fabricated reviews.
+add_filter('woocommerce_structured_data_product',function($data,$product){if(nd_external_seo()||!is_array($data)||$product->get_meta('_nd_shop_doll')!=='yes')return $data;$url=get_permalink($product->get_id());$data['@id']=$url.'#product';$data['url']=$url;$data['mainEntityOfPage']=['@id'=>$url.'#webpage'];if(empty($data['brand']))$data['brand']=['@type'=>'Brand','name'=>'ناردون'];return $data;},20,2);
+add_filter('wp_sitemaps_posts_entry',function($entry,$post){$id=(int)get_option('nardoon_front_page');if((int)$post->ID!==$id&&($post->post_type!=='product'||get_post_meta($post->ID,'_nd_shop_doll',true)!=='yes'))return $entry;$stamp=(int)get_post_modified_time('U',true,$post);if((int)$post->ID===$id)$stamp=max($stamp,(int)get_post_meta($id,'_nd_public_modified',true));if($stamp>0)$entry['lastmod']=gmdate('c',$stamp);return $entry;},10,2);
+add_filter('wp_robots',function($robots){$s=nd_page_seo();if(nd_private_request()||($s&&!$s['indexable'])||(function_exists('is_cart')&&(is_cart()||is_checkout()||is_account_page()))){unset($robots['index']);$robots['noindex']=true;}return $robots;});
+add_filter('wp_sitemaps_posts_query_args',function($args,$type){if($type==='page'&&!nd_seo_values()['indexable'])$args['post__not_in']=array_merge($args['post__not_in']??[],[(int)get_option('nardoon_front_page')]);return $args;},10,2);
+add_action('send_headers',function(){header('X-Content-Type-Options: nosniff');header('Referrer-Policy: strict-origin-when-cross-origin');});
+// Let supported SEO integrations print one tag, populated by this editor.
+foreach(['wpseo_title','rank_math/frontend/title','aioseo_title']as$tag)add_filter($tag,function($v){$s=nd_page_seo();return $s?$s['title']:$v;},30);
+foreach(['wpseo_metadesc','rank_math/frontend/description','aioseo_description']as$tag)add_filter($tag,function($v){$s=nd_page_seo();return $s?$s['description']:$v;},30);
+add_action('template_redirect',function(){$s=nd_page_seo();if($s&&!$s['indexable'])header('X-Robots-Tag: noindex, follow');});
+
+// A separate paginated image sitemap uses WordPress attachments and published
+// workshop products only. It also works on stores using plain permalinks.
+function nd_image_map_url($page=0){return add_query_arg('nd_image_map',$page?(int)$page:'index',home_url('/'));}
+add_filter('robots_txt',function($txt,$public){if($public&&get_option('blog_public')&&nd_has_shop()&&!nd_external_seo())$txt.="\nSitemap: ".nd_image_map_url()."\n";return $txt;},20,2);
+add_action('template_redirect',function(){
+    if(!isset($_GET['nd_image_map']))return;
+    if(!nd_has_shop()||!get_option('blog_public')||nd_external_seo()){status_header(404);exit;}
+    $raw=$_GET['nd_image_map'];if(!is_string($raw)||($raw!=='index'&&!preg_match('/^[1-9][0-9]{0,4}$/D',$raw))){status_header(404);exit;}
+    $page=$raw==='index'?1:(int)$raw;$args=['post_type'=>'product','post_status'=>'publish','has_password'=>false,'fields'=>'ids','posts_per_page'=>200,'paged'=>$page,'orderby'=>'ID','order'=>'ASC','meta_key'=>'_nd_shop_doll','meta_value'=>'yes'];
+    $visibility=wc_get_product_visibility_term_ids();if(!empty($visibility['exclude-from-catalog']))$args['tax_query']=[['taxonomy'=>'product_visibility','field'=>'term_taxonomy_id','terms'=>[(int)$visibility['exclude-from-catalog']],'operator'=>'NOT IN']];
+    $q=new WP_Query($args);if($page>1&&$page>$q->max_num_pages){status_header(404);exit;}status_header(200);header('Content-Type: application/xml; charset=utf-8');header('X-Content-Type-Options: nosniff');if(($_SERVER['REQUEST_METHOD']??'GET')==='HEAD')exit;
+    echo '<?xml version="1.0" encoding="UTF-8"?>';if($raw==='index'&&$q->max_num_pages>1){echo '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';for($i=1;$i<=$q->max_num_pages;$i++)echo '<sitemap><loc>'.esc_xml(nd_image_map_url($i)).'</loc></sitemap>';echo '</sitemapindex>';exit;}
+    echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">';foreach($q->posts as $id){$p=wc_get_product($id);if(!$p)continue;$images=array_unique(array_filter(array_merge([$p->get_image_id()],array_slice($p->get_gallery_image_ids(),0,8))));if(!$images)continue;echo '<url><loc>'.esc_xml(get_permalink($id)).'</loc><lastmod>'.esc_xml(get_post_modified_time('c',true,$id)).'</lastmod>';foreach($images as $attachment){$url=wp_get_attachment_image_url($attachment,'full');if($url)echo '<image:image><image:loc>'.esc_xml($url).'</image:loc></image:image>';}echo '</url>';}echo '</urlset>';exit;
+},0);

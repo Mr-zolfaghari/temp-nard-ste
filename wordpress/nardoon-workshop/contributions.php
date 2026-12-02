@@ -1,0 +1,36 @@
+<?php
+if(!defined('ABSPATH'))exit;
+// Public writing is confined to this intake route. The testimonial display
+// remains read-only and only the private editor can publish visitor stories.
+function nd_public_contribution($r){
+ $method=$r->get_method();$b=$method==='GET'?$r->get_query_params():$r->get_json_params();$b=is_array($b)?$b:[];$kind=$b['kind']??'';$token=$method==='GET'?($b['id']??''):($b['receipt']??'');
+ if(!in_array($kind,['memory','design'],true)||!is_string($token)||!wp_is_uuid($token,4))return new WP_REST_Response(['error'=>'نوع یا شناسهٔ ارسال معتبر نیست.'],400);
+ $memory=$kind==='memory';$type=$memory?'nd_endorsement':'nardoon_request';$meta=$memory?'_nd_story_token':'_nd_token';
+ $prior=get_posts(['post_type'=>$type,'post_status'=>$memory?['pending','draft','publish']:['private'],'numberposts'=>1,'meta_key'=>$meta,'meta_value'=>$token,'fields'=>'ids']);
+ if($prior){$id=(int)$prior[0];if(get_post_meta($id,'_nd_share_origin',true)!=='visitor')return new WP_REST_Response(['error'=>'ارسال یافت نشد.'],404);return rest_ensure_response(['id'=>$token,'kind'=>$kind,'status'=>$memory?(get_post_status($id)==='publish'?'published':(get_post_meta($id,'_nd_review',true)?:'pending')):(get_post_meta($id,'_nd_handling',true)?:'received')]);}
+ if($method==='GET')return new WP_REST_Response(['error'=>'ارسال یافت نشد.'],404);
+ if(!empty($b['website'])||strlen($r->get_body())>12000)return new WP_REST_Response(['error'=>'اطلاعات فرم معتبر نیست.'],400);
+ $rate='nd_story_rate_'.hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'local',wp_salt('nonce'));$count=(int)get_transient($rate);if($count>=5){$res=new WP_REST_Response(['error'=>'لطفاً ده دقیقه دیگر دوباره تلاش کنید.'],429);$res->header('Retry-After','600');return $res;}
+ try{$name=nd_text($b['name']??'',65,2);$body=nd_text($b['body']??'',$memory?1400:2000,$memory?5:10,true);if($memory){if(($b['consent']??null)!==true)throw new InvalidArgumentException('اجازهٔ انتشار پس از تأیید لازم است.');$post=['post_type'=>'nd_endorsement','post_status'=>'pending','post_title'=>$name,'post_content'=>$body,'meta_input'=>['_nd_story_token'=>$token,'_nd_share_origin'=>'visitor','_nd_review'=>'pending','_nd_consent'=>1,'_nd_revision'=>1]];}else{$phone=preg_replace('/[\s\-()]/','',str_replace(['۰','۱','۲','۳','۴','۵','۶','۷','۸','۹','٠','١','٢','٣','٤','٥','٦','٧','٨','٩'],str_split('01234567890123456789'),(string)($b['phone']??'')));$phone=preg_replace('/^\+98/','0',$phone);if(!preg_match('/^09[0-9]{9}$/D',$phone))throw new InvalidArgumentException('شمارهٔ همراه معتبر نیست.');$subject=nd_text($b['subject']??'',100,1);$post=['post_type'=>'nardoon_request','post_status'=>'private','post_title'=>'درخواست طراحی: '.$name,'post_content'=>"نام: $name\nشمارهٔ همراه: $phone\nموضوع: $subject\n\n$body",'meta_input'=>['_nd_token'=>$token,'_nd_kind'=>'design','_nd_share_origin'=>'visitor','_nd_handling'=>'new','_nd_revision'=>1]];}
+ $id=wp_insert_post(wp_slash($post),true);if(is_wp_error($id))return new WP_REST_Response(['error'=>'ثبت پیام ممکن نشد؛ دوباره تلاش کنید.'],503);set_transient($rate,$count+1,600);return new WP_REST_Response(['id'=>$token,'kind'=>$kind,'status'=>$memory?'pending':'received'],201);
+ }catch(InvalidArgumentException $e){return new WP_REST_Response(['error'=>$e->getMessage()],400);}
+}
+add_action('rest_api_init',function(){register_rest_route('nardoon/v1','/contributions',['methods'=>['GET','POST'],'permission_callback'=>'__return_true','callback'=>'nd_public_contribution']);});
+
+function nd_review_visitor_story($r,$id,$old,$b,$live,$key,$demo,$state,$idx){
+ $review=$b['review']??'';if($r->get_method()!=='PUT'||!in_array($review,['approve','decline'],true))return new WP_REST_Response(['error'=>'برای نوشتهٔ کاربر فقط تأیید یا عدم انتشار را انتخاب کنید.'],400);
+ $publish=$review==='approve';if($publish&&empty($old['consent']))return new WP_REST_Response(['error'=>'اجازهٔ انتشار این روایت ثبت نشده است.'],400);
+ if($live){if(get_post_type($id)!=='nd_endorsement'||get_post_meta($id,'_nd_share_origin',true)!=='visitor')return new WP_REST_Response(['error'=>'روایت معتبر نیست.'],404);$saved=wp_update_post(['ID'=>(int)$id,'post_status'=>$publish?'publish':'draft'],true);if(is_wp_error($saved))return new WP_REST_Response(['error'=>'ثبت تصمیم ممکن نشد.'],503);update_post_meta($id,'_nd_review',$publish?'approved':'declined');update_post_meta($id,'_nd_revision',$old['revision']+1);$front=(int)get_option('nardoon_front_page');delete_post_meta($front,'_elementor_element_cache');update_post_meta($front,'_nd_public_modified',time());clean_post_cache($front);}else{$state['testimonials'][$idx]['published']=$publish;$state['testimonials'][$idx]['moderation']=$publish?'approved':'declined';$state['testimonials'][$idx]['revision']++;$demo['editorial']=$state;set_transient($key,$demo,4*HOUR_IN_SECONDS);}
+ return rest_ensure_response(['ok'=>true]);
+}
+
+// Upgrade just the stock invitation; retain user-written text and other widgets.
+function nd_upgrade_share_strip(){
+ $id=(int)get_option('nardoon_front_page');if(!$id||!current_user_can('edit_post',$id)||get_post_meta($id,'_nd_share_230',true))return;$raw=get_post_meta($id,'_elementor_data',true);$page=json_decode($raw,true);if(!is_array($page))return;$changed=false;$found=false;
+ $walk=function(&$nodes)use(&$walk,&$changed,&$found){foreach($nodes as &$n){$s=$n['settings']??[];if(!in_array('contact-strip',explode(' ',$s['css_classes']??''),true)){if(!empty($n['elements']))$walk($n['elements']);continue;}$found=true;if(strpos(wp_json_encode($n['elements']),'#nd-memory')!==false)continue;
+ $at=null;foreach($n['elements'] as $i=>&$w){if(($w['widgetType']??'')==='button'&&($w['settings']['link']['url']??'')==='#nd-order')$at=$i;foreach($w['elements']??[]as$k=>$child){if(($child['settings']['title']??'')==='تو هم یه خاطره‌ی دوست‌داشتنی داری؟')$w['elements'][$k]['settings']['title']='از خاطره‌ات بنویس، از طرحت بگو';if(($child['settings']['editor']??'')==='<p>بیا با هم تبدیلش کنیم به یک عروسکِ موندنی.</p>')$w['elements'][$k]['settings']['editor']='<p>یک یادگاری برای آلبوم ناردون بنویس یا ایدهٔ عروسک دلخواهت را خصوصی به کارگاه بفرست.</p>';}}unset($w);
+ if($at===null)continue;$n['settings']['css_classes'].=' nd-share-strip';$button=&$n['elements'][$at];$button['settings']['link']['url']='#nd-design';if(($button['settings']['text']??'')==='از ایده‌ات بگو ←')$button['settings']['text']='درخواست طراحی عروسک';$button['settings']['_css_classes']=trim(($button['settings']['_css_classes']??'').' nd-share-design');unset($button);
+ $memory=['id'=>substr(wp_generate_uuid4(),0,7),'elType'=>'widget','widgetType'=>'button','settings'=>['text'=>'نوشتن خاطره یا نظر','link'=>['url'=>'#nd-memory'],'size'=>'sm','_css_classes'=>'nd-secondary nd-share-memory'],'elements'=>[]];array_splice($n['elements'],$at,0,[$memory]);$changed=true;
+ }unset($n);};$walk($page);if($changed){if(!update_post_meta($id,'_elementor_data',wp_slash(wp_json_encode($page,JSON_UNESCAPED_UNICODE)),$raw))return;delete_post_meta($id,'_elementor_element_cache');delete_post_meta($id,'_elementor_css');}if($found)update_post_meta($id,'_nd_share_230','1');
+}
+add_action('wp_loaded','nd_upgrade_share_strip',21);register_activation_hook(ND_WORKSHOP_DIR.'nardoon-workshop.php','nd_upgrade_share_strip');

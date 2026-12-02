@@ -1,0 +1,81 @@
+{
+  "rewrites": [
+    {
+      "source": "/mymodiriat.php",
+      "destination": "/desk.html"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "/api/discovery?kind=robots"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/discovery?kind=sitemap"
+    },
+    {
+      "source": "/album",
+      "destination": "/api/discovery?kind=album"
+    },
+    {
+      "source": "/album/:slug",
+      "destination": "/api/discovery?kind=product&slug=:slug"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "object-src 'none'; base-uri 'self'; form-action 'self'"
+        }
+      ]
+    },
+    {
+      "source": "/mymodiriat.php",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow, noarchive"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "private, no-store"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'self'"
+        }
+      ]
+    },
+    {
+      "source": "/desk.html",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex,nofollow,noarchive"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "private,no-store"
+        }
+      ]
+    }
+  ]
+}
